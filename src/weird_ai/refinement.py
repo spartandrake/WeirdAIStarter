@@ -47,8 +47,12 @@ def get_score(evaluation: dict, score_key: str = "overall_score") -> float:
     # 1. Read score_key from the evaluation dictionary.
     # 2. Convert it to a float.
     # 3. If the key is missing or cannot be converted, return 0.0.
-
-    raise NotImplementedError("Implement get_score.")
+    if score_key in evaluation:
+        try:
+            return float(evaluation[score_key])
+        except (ValueError, TypeError):
+            return 0.0
+    return 0.0
 
 
 def build_refinement_prompt(
@@ -72,8 +76,18 @@ def build_refinement_prompt(
     # 7. Ask the model to return only the revised lyrics.
     #
     # Keep the prompt specific. "Make it better" is too vague.
-
-    raise NotImplementedError("Implement build_refinement_prompt.")
+    returnStr = f"Original prompt: {original_prompt}\n"
+    returnStr += f"Current lyrics:\n{current_text}\n"
+    returnStr += f"Current score: {get_score(evaluation, score_key)}\n"
+    returnStr += "Evaluation details:\n"
+    for key, value in evaluation.items():
+        returnStr += f"- {key}: {value}\n"
+    if focus:
+        returnStr += f"Focus items: {', '.join(focus)}\n"
+    if preserve:
+        returnStr += f"Preserve items: {', '.join(preserve)}\n"
+    returnStr += "Return only the revised lyrics, with no explanation or commentary."
+    return returnStr
 
 
 def refine_once(
@@ -88,6 +102,7 @@ def refine_once(
     score_key: str = "overall_score",
     focus: Optional[list[str]] = None,
     preserve: Optional[list[str]] = None,
+    iteration: int = 1,
     **kwargs: Any,
 ) -> RefinementStep:
     """Run one self-refinement step."""
@@ -103,7 +118,36 @@ def refine_once(
     # This function should not decide whether to continue the full loop.
     # It only performs one attempt.
 
-    raise NotImplementedError("Implement refine_once.")
+    evaluation = evaluation_func(current_text)
+    current_score = get_score(evaluation, score_key)
+    refinement_prompt = build_refinement_prompt(
+        original_prompt,
+        current_text,
+        evaluation,
+        focus=focus,
+        preserve=preserve,
+        score_key=score_key
+    )
+    refined_text = generation_func(
+        refinement_prompt,
+        temperature=temperature,
+        top_p=top_p,
+        max_new_tokens=max_new_tokens,
+        **kwargs
+    )
+    revised_evaluation = evaluation_func(refined_text)
+    revised_score = get_score(revised_evaluation, score_key)
+
+    return RefinementStep(
+        iteration=iteration,
+        prompt=refinement_prompt,         
+        previous_text=current_text,
+        revised_text=refined_text,
+        previous_score=current_score,
+        revised_score=revised_score,
+        accepted=revised_score > current_score,
+        evaluation=revised_evaluation, 
+    )
 
 
 def choose_better_text(
@@ -123,8 +167,18 @@ def choose_better_text(
     # 3. If require_improvement is False, accept equal scores as well.
     # 4. Return the selected text, selected evaluation, and whether the revision was accepted.
 
-    raise NotImplementedError("Implement choose_better_text.")
-
+    current_score = get_score(current_evaluation, score_key)
+    revised_score = get_score(revised_evaluation, score_key)
+    if require_improvement:
+        if revised_score > current_score:
+            return revised_text, revised_evaluation, True
+        else:
+            return current_text, current_evaluation, False
+    else:
+        if revised_score >= current_score:
+            return revised_text, revised_evaluation, True
+        else:
+            return current_text, current_evaluation, False
 
 def should_continue(
     *,
@@ -143,7 +197,13 @@ def should_continue(
     # 3. Stop if stop_on_no_improvement is True and last_improved is False.
     # 4. Otherwise continue.
 
-    raise NotImplementedError("Implement should_continue.")
+    if iteration >= max_iterations:
+        return False
+    if target_score is not None and current_score >= target_score:
+        return False
+    if stop_on_no_improvement and not last_improved:
+        return False
+    return True
 
 
 def iterative_refinement(
@@ -174,9 +234,75 @@ def iterative_refinement(
     # 5. Return a result dictionary with the initial and final information.
     #
     # Be careful to avoid infinite loops.
+    if max_iterations < 1:
+        raise ValueError("max_iterations must be at least 1")
+    
+    initial_evaluation = evaluation_func(initial_text)
+    initial_score = get_score(initial_evaluation, score_key)
+    current_text = initial_text
+    current_evaluation = initial_evaluation
+    current_score = initial_score
+    last_improved = True
 
-    raise NotImplementedError("Implement iterative_refinement.")
+    steps = []
 
+    
+    for iteration in range(max_iterations):
+        if not should_continue(
+            iteration=iteration,
+            max_iterations=max_iterations,
+            current_score=current_score,
+            target_score=target_score,
+            last_improved=last_improved,
+            stop_on_no_improvement=stop_on_no_improvement,
+        ):
+            break
+
+        step = refine_once(
+            original_prompt=original_prompt,
+            current_text=current_text,
+            generation_func=generation_func,
+            evaluation_func=evaluation_func,
+            temperature=temperature,
+            top_p=top_p,
+            max_new_tokens=max_new_tokens,
+            score_key=score_key,
+            focus=focus,
+            preserve=preserve,
+            iteration=iteration + 1,
+            **kwargs
+        )
+        
+
+        current_text, current_evaluation, accepted = choose_better_text(
+            current_text=current_text,
+            revised_text=step.revised_text,
+            current_evaluation=current_evaluation,
+            revised_evaluation=step.evaluation,
+            score_key=score_key,
+            require_improvement=require_improvement
+        )
+        step.accepted = accepted
+        steps.append(step)
+        current_score = get_score(current_evaluation, score_key)
+        last_improved = accepted
+
+        if target_score is not None and current_score >= target_score:
+            stopped_reason = "target_score"
+        elif stop_on_no_improvement and not last_improved:
+            stopped_reason = "no_improvement"
+        else:
+            stopped_reason = "max_iterations"
+    return {
+        "initial_text": initial_text,
+        "initial_score": initial_score,
+        "initial_evaluation": initial_evaluation,
+        "final_text": current_text,
+        "final_evaluation": current_evaluation,
+        "final_score": current_score,
+        "iterations": steps,
+        "stopped_reason": stopped_reason
+    }      
 
 def summarize_refinement(result: dict) -> str:
     """Create a readable summary of a refinement run."""
@@ -190,4 +316,13 @@ def summarize_refinement(result: dict) -> str:
     # This is useful for debugging and for showing the tradeoff between extra
     # inference compute and output improvement.
 
-    raise NotImplementedError("Implement summarize_refinement.")
+    returnStr = [
+        f"Initial score: {result['initial_score']}",
+        f"Final score: {result['final_score']}",
+        f"Iterations: {len(result['iterations'])}"
+    ]
+    for step in result['iterations']:
+        status = "accepted" if step.accepted else "rejected"
+        returnStr.append(f"Step {step.iteration}: {status}, previous score: {step.previous_score}, revised score: {step.revised_score}")
+    returnStr.append(f"Stopped reason: {result['stopped_reason']}")
+    return "\n".join(returnStr)
