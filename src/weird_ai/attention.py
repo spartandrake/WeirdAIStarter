@@ -128,3 +128,31 @@ class CausalAttention(nn.Module):
         context_vectors = attention_weights @ value
 
         return context_vectors
+
+class MultiHeadAttention(nn.Module):
+    def __init__(self, embedding_dim, output_dim, context_length, num_heads, dropout=0.0, qkv_bias=False):
+        super().__init__()
+        assert output_dim % num_heads == 0, "output_dim must be divisible by num_heads"
+        self.num_heads = num_heads
+        self.head_dim = output_dim // num_heads          # 768 / 12 = 64
+
+        self.query = nn.Linear(embedding_dim, output_dim, bias=qkv_bias)
+        self.key = nn.Linear(embedding_dim, output_dim, bias=qkv_bias)
+        self.value = nn.Linear(embedding_dim, output_dim, bias=qkv_bias)
+        self.out_proj = nn.Linear(output_dim, output_dim)   # mixes the heads back together
+        self.dropout = nn.Dropout(dropout)
+        self.register_buffer("mask", torch.triu(torch.ones(context_length, context_length), diagonal=1))
+
+    def forward(self, x):
+        b, n, _ = x.shape
+        # (b, n, 768) -> (b, n, 12, 64) -> (b, 12, n, 64): each head gets its own slice
+        q = self.query(x).view(b, n, self.num_heads, self.head_dim).transpose(1, 2)
+        k = self.key(x).view(b, n, self.num_heads, self.head_dim).transpose(1, 2)
+        v = self.value(x).view(b, n, self.num_heads, self.head_dim).transpose(1, 2)
+
+        scores = q @ k.transpose(2, 3) / self.head_dim ** 0.5
+        scores = scores.masked_fill(self.mask.bool()[:n, :n], float("-inf"))
+        weights = self.dropout(torch.softmax(scores, dim=-1))
+
+        context = (weights @ v).transpose(1, 2).contiguous().view(b, n, -1)   # glue heads back: (b, n, 768)
+        return self.out_proj(context)

@@ -1,6 +1,7 @@
 {
     "model_name": "Weird AI",
-    "training_stage": "Mini-GRPO",
+    "base_model": "GPT-2 124M (OpenAI weights)",
+    "training_stage": "GPT-2 \u2192 lyrics fine-tune \u2192 app-prompt instruction tune \u2192 Mini-GRPO",
     "developer": "Kristopher",
     "course": "Artificial Intelligence Engineering"
 }
