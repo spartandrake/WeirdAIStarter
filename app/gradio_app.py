@@ -513,6 +513,11 @@ def safe_evaluate(text: str, line_count: int) -> dict[str, Any]:
         result = evaluate_parody(text, target_line_count=int(line_count))
         if not isinstance(result, dict):
             raise TypeError("evaluate_parody() did not return a dictionary")
+
+        lines = [l.lower() for l in result.get("lines", [])]
+        unique_ratio = len(set(lines)) / max(len(lines), 1)   # 1.0 means no repeated lines
+        result["unique_ratio"] = unique_ratio
+        result["overall_score"] = result["overall_score"] * unique_ratio
         return result
     except (ImportError, NotImplementedError, TypeError, ValueError) as exc:
         return {
